@@ -1,22 +1,41 @@
-
+/**
+ * @description Generic type for an injectable provider or token
+ */
 export type Provider<T = any> = any;
+
+/**
+ * @description Generic type for a class constructor
+ */
 export type Constructor<T = any> = new (...args: any[]) => T;
 
+/**
+ * @description Metadata for a module definition
+ */
 export interface ModuleMetadata {
-    controller: Provider,
-    providers?: Array<Provider>
+	/** @description The controller class associated with this module */
+	controller: Provider;
+	/** @description Optional array of provider classes associated with this module */
+	providers?: Array<Provider>;
 }
 
-export interface InjectableOptions {
+/** @description Options for injectable classes */
+export interface InjectableOptions {}
 
-}
-
+/**
+ * @description Wrapper for forward references to resolve circular dependencies
+ */
 export interface ForwardReference<T = any> {
-    forwardRef: T;
+	forwardRef: T;
 }
 
-export interface InjectRouter{
-    rootPath?:string
-    debug?:boolean
-    nodes: Array<Provider>
+/**
+ * @description Metadata for the top-level router configuration
+ */
+export interface InjectRouter {
+	/** @description Optional global API prefix */
+	rootPath?: string;
+	/** @description Flag to enable/disable debug logging */
+	debug?: boolean;
+	/** @description List of module classes to include in the application */
+	nodes: Array<Provider>;
 }

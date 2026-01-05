@@ -1,118 +1,34 @@
-import * as url from "node:url";
-import * as http from "node:http";
 import "reflect-metadata";
-import { Constructor, InjectRouter, ModuleMetadata } from "./types";
-import {
-	Controller_Metadata,
-	Method_Metadata,
-	Methods,
-	Modules_Metadata,
-	Path_Metadata,
-	Router_Metadata,
-	Service_Metadata,
-	Upload_Metadata,
-} from "./decorator";
 import { Config } from "./config";
-import { isConstructor, isFunction } from "./utlis";
 import express, { RequestHandler } from "express";
 import { Express } from "express";
-import multer, { Multer } from "multer";
 import { Path } from "./tools";
+import { Container, globalContainer } from "./container";
+import { ExpressAdapter } from "./express-adapter";
+import http from "http";
 
 export class Factory {
-	private modules = [];
-	private modulesCls = new Map();
-	private controllerCls = new Map(); // Controller Class
-	private controllerInstance = new Map(); // Controller Instance
-	private serviceCls = new Map(); // Service Class
-	private serviceInstance = new Map(); // Service Instance
+	private container: Container;
+	private adapter: ExpressAdapter;
 	server: Express;
 
 	private rootPath: string = "/api";
 	private debug: boolean = true;
 
-	constructor() {
+	constructor(container: Container = globalContainer) {
 		this.server = express();
+		this.container = container;
+		this.adapter = new ExpressAdapter(this.server, this.container);
 	}
 
-	// initialize
-	private async initialize(modulesCls) {
-		const appModules: ModuleMetadata = Reflect.getMetadata(Modules_Metadata, modulesCls);
-		this.log("Module", appModules);
-
-		this.modules.push(appModules);
-
-		/*controller*/
-
-		// get routeName
-		const routeName: string = Reflect.getMetadata(Controller_Metadata, appModules.controller);
-		this.controllerCls.set(routeName, appModules.controller);
-
-		const paramtypes = Reflect.getMetadata("design:paramtypes", appModules.controller) || [];
-
-		// get providers service
-		const providersMap = paramtypes.map((item) => {
-			if (appModules.providers.length >= 1) {
-				const cls_service = appModules.providers.find((cls_service) => cls_service == item);
-				if (cls_service) {
-					this.serviceCls.set(cls_service.name, cls_service);
-					// If it exists (in service CLS), it will be returned directly, and if it does not exist, it will be new
-					if (this.serviceInstance.has(item.name)) return this.serviceInstance.get(item.name);
-					const instance = new item();
-					this.serviceInstance.set(cls_service.name, instance);
-					return instance;
-				}
-			}
-		});
-
-		/* Filter out the classes http methodName , bind */
-
-		// controller instance
-		const clsInstance = new appModules.controller(...providersMap);
-		const prototype = Object.getPrototypeOf(clsInstance);
-		const methodsNames = Object.getOwnPropertyNames(prototype).filter(
-			(item) => !isConstructor(item, prototype) && isFunction(item, prototype)
-		);
-
-		// methodName
-		const routeMap = methodsNames
-			.map((methodName) => {
-				const fn = clsInstance[methodName];
-
-				// get metadata
-				const method: string = Reflect.getMetadata(Method_Metadata, clsInstance, methodName);
-				const path: string = Reflect.getMetadata(Path_Metadata, clsInstance, methodName);
-
-				if (method) {
-					const apiPath =
-						routeName.replace(/^\/\//, "/").replace(/^([^/])/, "/$1") +
-						path.replace(/^\/\//, "/").replace(/^([^/])/, "/$1");
-					const routeData = {
-						path: this.rootPath + apiPath,
-						methodName,
-						method,
-						fn,
-					};
-
-					// bind Method
-					if (method == Methods.Upload) {
-						const uploadOp: multer.Options = Reflect.getMetadata(Upload_Metadata, clsInstance, methodName);
-						const uploadKey = multer(uploadOp);
-						this.server.post(routeData.path, uploadKey.single("file"), fn.bind(clsInstance));
-					} else {
-						this.server[method.toLocaleLowerCase()](routeData.path, fn.bind(clsInstance));
-					}
-
-					return routeData;
-				}
-			})
-			.filter((item) => item != undefined);
-
-		this.controllerInstance.set(routeName, routeMap);
-	}
-
-	// create modules
-	public async create(routerCls, middlewares: RequestHandler[] = [], callback?: (server: Express) => void) {
+	/**
+	 * @description Initialize the application, middlewires, and scan modules for route registration
+	 * @param routerCls The top-level router class (decorated with @RouterModules)
+	 * @param middlewares Optional list of Express middlewares
+	 * @param callback Optional callback function to access the Express instance before route registration
+	 * @returns The Factory instance for chaining
+	 */
+	public async create(routerCls: any, middlewares: RequestHandler[] = [], callback?: (server: Express) => void) {
 		console.log("The service is initial...");
 
 		// middleware init
@@ -123,58 +39,69 @@ export class Factory {
 		// callback init
 		if (callback) callback(this.server);
 
-		const rootModules: InjectRouter = Reflect.getMetadata(Router_Metadata, routerCls);
+		// Core: Use Container to complete unified scanning
+		const rootModules = this.container.loadRouter(routerCls);
+		if (!rootModules) return this;
 
 		this.setDebug(rootModules.debug);
+		this.adapter.setDebug(rootModules.debug);
 
-		this.rootModules(rootModules);
+		if (rootModules.rootPath) {
+			this.setGlobalPrefix(rootModules.rootPath);
+		}
 
-		this.log("InjectRouter:", rootModules);
-		this.log("controllers", this.controllerInstance);
-		this.log("serviceInstance", this.serviceInstance);
+		// Automatically register routes for all controllers scanned in the container
+		this.container.controllers.forEach((controller) => {
+			this.adapter.registerController(controller, this.rootPath);
+		});
 
 		return this;
 	}
 
+	/**
+	 * @description Set the global prefix for all routes
+	 * @param path The prefix path
+	 */
 	private setGlobalPrefix(path: string) {
 		this.rootPath = Path(path);
 	}
+
+	/**
+	 * @description Enable or disable debug mode
+	 * @param debug Boolean flag
+	 */
 	private setDebug(debug: boolean) {
 		this.debug = debug;
 	}
+
+	/**
+	 * @description Internal logging method
+	 * @param message The log message
+	 * @param optionalParams Additional parameters to log
+	 */
 	private log(message?: any, ...optionalParams: any[]) {
 		if (this.debug) {
 			console.log(message, ...optionalParams);
 		}
 	}
 
-	// Initialize the route
-	private rootModules(router: InjectRouter) {
-		if (router.rootPath) this.setGlobalPrefix(router.rootPath);
-		const initModule = router.nodes.map(async (route) => {
-			if (!this.modulesCls.has(route.name)) {
-				await this.initialize(route);
-				this.modulesCls.set(route.name, route);
-			}
-		});
-	}
-
 	/**
-	 * Start a server that listens for connections
-	 * @param port
-	 * @param hostname
-	 * @param listeningListener
+	 * @description Start the HTTP server and listen for connections
+	 * @param port The port number to listen on (defaults to Config.port)
+	 * @param hostname The hostname to listen on (defaults to Config.hostname)
+	 * @param listeningListener Optional callback when the server starts listening
+	 * @returns The Node.js http.Server instance
 	 */
-	listen(port: number, hostname: string, listeningListener?: () => void): void;
-	listen(port: number, hostname: string): void;
-	listen(port: number, listeningListener?: () => void): void;
-	listen(port: number): void;
-	listen(listeningListener?: () => void): void;
+	listen(port: number, hostname: string, listeningListener?: () => void): http.Server;
+	listen(port: number, hostname: string): http.Server;
+	listen(port: number, listeningListener?: () => void): http.Server;
+	listen(port: number): http.Server;
+	listen(listeningListener?: () => void): http.Server;
 	public listen(
 		port: number | (() => void) = Config.port,
 		hostname: string | (() => void) = Config.hostname,
 		listeningListener?: () => void
-	): void {
+	): http.Server {
 		if (typeof port === "function") {
 			listeningListener = port;
 			port = Config.port;
@@ -183,7 +110,7 @@ export class Factory {
 			listeningListener = hostname;
 			hostname = Config.hostname;
 		}
-		this.server.listen(port, hostname, listeningListener);
+		return this.server.listen(port as number, hostname as string, listeningListener || undefined);
 	}
 }
 

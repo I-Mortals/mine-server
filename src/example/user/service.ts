@@ -1,8 +1,8 @@
-import {Injectable} from "../../index";
+import { Injectable } from "../../index";
 
 @Injectable()
 export class UserService {
-    public async getMysql() {
-        return " mysql data"
-    }
+	public async getMysql() {
+		return "mysql data";
+	}
 }
